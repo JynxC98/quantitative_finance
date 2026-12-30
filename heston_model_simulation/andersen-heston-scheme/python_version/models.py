@@ -28,7 +28,7 @@ class Model:
 
     spot: float
     strike: float
-    sigma: float
+    sigma: float  # The value must be squared for the initial variance process.
     r: float
     T: float
     M: int
