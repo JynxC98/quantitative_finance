@@ -59,10 +59,16 @@ def _simulate_euler_scheme(
         spot_terminal[i] = spot_curr
 
     # Calculating the call and put option values
-    call_price = np.exp(-r * T) * np.mean(np.maximum(spot_terminal - strike, 0.0))
-    put_price = np.exp(-r * T) * np.mean(np.maximum(strike - spot_terminal, 0.0))
+    call_payoffs = np.maximum(spot_terminal - strike, 0.0)
+    put_payoffs = np.maximum(strike - spot_terminal, 0.0)
 
-    return call_price, put_price
+    call_se = np.std(call_payoffs) / np.sqrt(M)
+    put_se = np.std(put_payoffs) / np.sqrt(M)
+
+    call_price = np.exp(-r * T) * np.mean(call_payoffs)
+    put_price = np.exp(-r * T) * np.mean(put_payoffs)
+
+    return call_price, call_se, put_price, put_se
 
 
 @dataclass
@@ -107,7 +113,7 @@ class EulerSimulation(Model):
 
 if __name__ == "__main__":
 
-    call_price, put_price = EulerSimulation(
+    call_price, call_se, put_price, put_se = EulerSimulation(
         spot=100.0,
         strike=100.0,
         sigma=0.2,  # initial volatility, so v0 = 0.04
