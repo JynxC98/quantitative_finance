@@ -22,7 +22,8 @@ def main():
     num_paths = np.array([10_000, 40_000, 160_000, 640_000, 2_560_000])
 
     # Time steps grow with the square root of the number of paths
-    num_steps = np.sqrt(num_paths).astype(np.int64)
+    # num_steps = np.sqrt(num_paths).astype(np.int64)
+    num_steps = 512 * np.ones(num_paths.size)
 
     # The following parameters are taken from BK paper
     spot = 100.0
@@ -77,7 +78,8 @@ def main():
             {
                 "Num Simulations": M,
                 "Num Time Steps": N,
-                "Difference (True - Model)": true_price - euler_call,
+                "Model Price": euler_call,
+                "Abs Difference (True - Model)": np.abs(true_price - euler_call),
                 "Std Error": euler_se,
                 "Computing time": euler_time,
             }
@@ -86,7 +88,8 @@ def main():
             {
                 "Num Simulations": M,
                 "Num Time Steps": N,
-                "Difference (True - Model)": true_price - qe_call,
+                "Model Price": qe_call,
+                "Abs Difference (True - Model)": np.abs(true_price - qe_call),
                 "Std Error": qe_se,
                 "Computing time": qe_time,
             }
