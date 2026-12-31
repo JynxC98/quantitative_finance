@@ -6,9 +6,11 @@ https://www.ressources-actuarielles.net/EXT/ISFA/1226.nsf/0/1826b88b152e65a7c125
 Author: Harsh Parikh
 """
 
+from typing import Tuple
 from dataclasses import dataclass
 import numpy as np
-from numba import njit
+from numba import njit, types
+from numba.typed import Dict
 
 from models import Model
 
@@ -25,11 +27,8 @@ def _phi_inverse(U, p, beta):
     Parameters
     ----------
     U       : Uniform random variable on [0, 1).
-
     p       : Probability mass at zero, p = (psi - 1) / (psi + 1).
-
     beta    : Rate of the exponential tail, beta = (1 - p) / m.
-
 
     Returns
     -------
@@ -53,9 +52,7 @@ def _calculate_variance_step(m, s_sq, threshold):
     Parameters
     ----------
     m       : Conditional mean of the variance, E[v_{t+dt} | v_t].
-
     s_sq    : Conditional variance of the variance, Var[v_{t+dt} | v_t].
-
     threshold: Switching level psi_c, between 1 and 2.
 
     Returns
@@ -82,11 +79,67 @@ def _calculate_variance_step(m, s_sq, threshold):
 
 
 @njit(cache=True)
-def _calculate_log_spot(spot, dt, kappa, theta, rho, var):
+def _calculate_log_spot(
+    log_spot, r, dt, kappa, eta, rho, curr_var, next_var, m, s_sq, threshold
+):
     """
-    Calculates the next spot value X_{t+dt} for the QE scheme incorporating
-    the martingale adjustment.
+    Computes the next log-spot ln S_{t+dt} using the QE log-spot update with
+    the martingale correction K0.
+
+    log_spot  : Current log-spot, ln S_t.
+    r         : Risk-free rate.
+    dt        : Time step.
+    kappa     : Mean-reversion rate.
+    eta       : Volatility of volatility.
+    rho       : Correlation between spot and variance.
+    curr_var  : Current variance, v_t.
+    next_var  : Next variance, v_{t+dt}, from the variance step.
+    m         : Conditional mean of the variance.
+    s_sq      : Conditional variance of the variance.
+    threshold : Switching level psi_c.
+
+    Returns   : The next log-spot ln S_{t+dt}.
     """
+    gamma1 = 0.5
+    gamma2 = 0.5
+
+    # Computing the constants
+    K1 = gamma1 * dt * (kappa * rho / eta - 0.5) - rho / eta
+    K2 = gamma2 * dt * (kappa * rho / eta - 0.5) + rho / eta
+    K3 = gamma1 * dt * (1 - rho**2)
+    K4 = gamma2 * dt * (1 - rho**2)
+
+    A = K2 + 0.5 * K4
+
+    # Calculating phi
+    phi = s_sq / m**2
+
+    # Calculating -ln(M) based on the threshold
+    if phi <= threshold:
+        inv_phi = 2.0 / phi
+        b_sq = inv_phi - 1.0 + np.sqrt(inv_phi) * np.sqrt(inv_phi - 1.0)
+        a = m / (1.0 + b_sq)
+        ln_M = A * a * b_sq / (1.0 - 2.0 * A * a) - 0.5 * np.log(1.0 - 2.0 * A * a)
+        K0 = -ln_M - (K1 + 0.5 * K3) * curr_var
+
+    else:
+        p = (phi - 1.0) / (phi + 1.0)
+        beta = (1.0 - p) / m
+        M_exp = p + (1.0 - p) * beta / (beta - A)
+        K0 = -np.log(M_exp) - (K1 + 0.5 * K3) * curr_var
+
+    Z = np.random.standard_normal()
+
+    next_log_spot = (
+        log_spot
+        + r * dt
+        + K0
+        + K1 * curr_var
+        + K2 * next_var
+        + np.sqrt(K3 * curr_var + K4 * next_var) * Z
+    )
+
+    return next_log_spot
 
 
 @njit(cache=True)
@@ -96,32 +149,59 @@ def _simulate_quadratic_exp(
     """
     The main function to simulate the quadratic exponential scheme. The input
     parameter description can be referred from the `models.py` file.
+
+    Returns   : call price, call standard error, put price, put standard error.
     """
+    if seed >= 0:
+        np.random.seed(seed)
+
     # Calculating the time-step
     dt = T / N
 
     # Setting up the terminal grid
-    spot_prices = np.zeros(size=M)
+    spot_prices = np.zeros(M)
 
     # Precomputing constant
     exp_kappa = np.exp(-kappa * dt)
 
     for i in range(M):
-        curr_spot = spot
+        log_spot = np.log(spot)
         curr_var = sigma**2
-        prev_var = sigma**2
         for _ in range(N):
 
             # Calculating m
             m = theta + (curr_var - theta) * exp_kappa
 
-            # Calculating sˆ2
+            # Calculating s^2
             s_sq = (curr_var * eta**2 * exp_kappa / kappa) * (1 - exp_kappa) + (
-                theta * eta**2 / 2 * kappa
+                theta * eta**2 / (2 * kappa)
             ) * (1 - exp_kappa) ** 2
 
             # Estimating variance
-            var = _calculate_variance_step(m, s_sq, threshold)
+            next_var = _calculate_variance_step(m, s_sq, threshold)
+
+            # Updating the log-spot
+            log_spot = _calculate_log_spot(
+                log_spot, r, dt, kappa, eta, rho, curr_var, next_var, m, s_sq, threshold
+            )
+
+            # Moving to the next time step
+            curr_var = next_var
+
+        spot_prices[i] = np.exp(log_spot)
+
+    disc = np.exp(-r * T)
+
+    call_payoffs = np.maximum(spot_prices - strike, 0.0)
+    put_payoffs = np.maximum(strike - spot_prices, 0.0)
+
+    call_price = disc * np.mean(call_payoffs)
+    put_price = disc * np.mean(put_payoffs)
+
+    std_err_call = disc * np.std(call_payoffs) / np.sqrt(M)
+    std_err_put = disc * np.std(put_payoffs) / np.sqrt(M)
+
+    return call_price, std_err_call, put_price, std_err_put
 
 
 @dataclass
@@ -140,3 +220,43 @@ class QuadraticExponential(Model):
             raise ValueError("The varible `threshold` should be either int or float.")
         if not (self.threshold >= 1 and self.threshold <= 2):
             raise ValueError("The critical value should be between 1 and 2")
+
+    def simulate(self, seed=64):
+        """
+        The main function for simulation.
+        """
+        return _simulate_quadratic_exp(
+            self.spot,
+            self.strike,
+            self.sigma,
+            self.r,
+            self.T,
+            self.M,
+            self.N,
+            self.eta,
+            self.kappa,
+            self.theta,
+            self.rho,
+            self.threshold,
+            seed,
+        )
+
+
+if __name__ == "__main__":
+
+    call_price, call_se, put_price, put_se = QuadraticExponential(
+        spot=100.0,
+        strike=100.0,
+        sigma=0.2,  # initial volatility, so v0 = 0.04
+        r=0.05,
+        T=1.0,
+        M=100_000,  # number of paths
+        N=252,  # time steps
+        eta=0.5,  # vol of vol
+        kappa=2.0,  # mean-reversion speed
+        theta=0.04,  # long-run variance
+        rho=-0.7,  # spot/vol correlation
+    ).simulate()
+
+    print(f"Call price: {call_price:.4f} (std. err. {call_se:.4f})")
+    print(f"Put price:  {put_price:.4f} (std. err. {put_se:.4f})")
